@@ -86,13 +86,9 @@ async def generate_token(
     )
 
     # Extract the API token from the response
-    # The response might be a JSON string (e.g., "token_value") or raw text
-    # Handle both cases: strip whitespace and remove surrounding quotes if present
-    if isinstance(api_token_resp, str):
-        api_token = api_token_resp.strip().replace('"', "")
-    else:
-        # If it's not a string (e.g., dict/list from fallback), try to get a string representation
-        api_token = str(api_token_resp).strip().replace('"', "")
+    # The response should be a JSON string (e.g., "token_value") or a stringified version
+    # Strip whitespace and remove surrounding quotes if present
+    api_token = api_token_resp.strip().replace('"', "")
 
     # Step 2: Generate the actual token using the API token
     generate_token_headers = headers.copy()

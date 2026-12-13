@@ -159,7 +159,8 @@ async def send_post_request(
                 headers=headers,
                 timeout=timeout,
             )
-            json_resp: Any = await resp.json(content_type=None)
+            json_resp = await resp.json(content_type=None)
+            return json_resp
         except TimeoutError as ex:
             last_error = SvivaAirError(-1, f"Request timed out: ({str(ex)})")
             continue  # Try next URL if available
@@ -167,13 +168,14 @@ async def send_post_request(
             last_error = SvivaAirError(-1, f"HTTP client error: ({str(ex)})")
             continue  # Try next URL if available
         except JSONDecodeError as ex:
-            # If JSON parsing fails, try to read as text and return raw text
-            # This can happen if the API returns HTML or empty response
-            # Log the exception for debugging purposes
-            logger.warning(f"Failed to parse JSON response: {str(ex)}. Returning raw text response.")
-            text_resp = await resp.text()
-            # Return the text as-is; calling code will handle accordingly
-            return text_resp
+            # JSON decode errors are not retryable as they indicate invalid response format
+            raise SvivaAirError(-1, f"Invalid JSON response: {str(ex)}")
+
+    # If we exhausted all URLs, raise the last error
+    if last_error:
+        raise last_error
+    # This should not happen, but just in case
+    raise SvivaAirError(-1, "Failed to retrieve data from all attempted URLs")
 
 
 async def send_text_get_request(
