@@ -169,6 +169,8 @@ async def send_post_request(
         except JSONDecodeError as ex:
             # If JSON parsing fails, try to read as text and return raw text
             # This can happen if the API returns HTML or empty response
+            # Log the exception for debugging purposes
+            logger.warning(f"Failed to parse JSON response: {str(ex)}. Returning raw text response.")
             text_resp = await resp.text()
             # Return the text as-is; calling code will handle accordingly
             return text_resp
