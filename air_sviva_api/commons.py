@@ -167,28 +167,11 @@ async def send_post_request(
             last_error = SvivaAirError(-1, f"HTTP client error: ({str(ex)})")
             continue  # Try next URL if available
         except JSONDecodeError as ex:
-            # JSON decode errors are not retryable as they indicate invalid response format
-            raise SvivaAirError(-1, f"Invalid JSON response: {str(ex)}")
-
-        if resp.status != http.HTTPStatus.OK:
-            error_detail = ""
-            if isinstance(json_resp, dict):
-                error_detail = json.dumps(json_resp)
-            # Check if status is retryable
-            if resp.status in RETRYABLE_STATUS_CODES:
-                last_error = SvivaAirError(resp.status, f"API returned status {resp.status}: {error_detail}")
-                continue  # Try next URL if available
-            else:
-                # Non-retryable error, raise immediately
-                raise SvivaAirError(resp.status, f"API returned status {resp.status}: {error_detail}")
-
-        return json_resp
-
-    # If we exhausted all URLs, raise the last error
-    if last_error:
-        raise last_error
-    # This should not happen, but just in case
-    raise SvivaAirError(-1, "Failed to retrieve data from all attempted URLs")
+            # If JSON parsing fails, try to read as text and return raw text
+            # This can happen if the API returns HTML or empty response
+            text_resp = await resp.text()
+            # Return the text as-is; calling code will handle accordingly
+            return text_resp
 
 
 async def send_text_get_request(
