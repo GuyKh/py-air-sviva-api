@@ -159,6 +159,15 @@ async def send_post_request(
                 headers=headers,
                 timeout=timeout,
             )
+            # Check for empty response body before attempting JSON parse
+            text_resp = await resp.text()
+            if not text_resp.strip():
+                # Empty response body - raise error with status code
+                raise SvivaAirError(
+                    resp.status,
+                    f"Empty response body from API (status {resp.status})"
+                )
+            # Attempt JSON parse on non-empty response
             json_resp = await resp.json(content_type=None)
             return json_resp
         except TimeoutError as ex:
@@ -169,7 +178,8 @@ async def send_post_request(
             continue  # Try next URL if available
         except JSONDecodeError as ex:
             # JSON decode errors are not retryable as they indicate invalid response format
-            raise SvivaAirError(-1, f"Invalid JSON response: {str(ex)}")
+            # Include HTTP status in the error message for debugging
+            raise SvivaAirError(resp.status, f"Invalid JSON response: {str(ex)}")
 
     # If we exhausted all URLs, raise the last error
     if last_error:
