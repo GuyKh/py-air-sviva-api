@@ -5,7 +5,8 @@ import json
 import logging
 import time
 from datetime import date, timedelta
-from typing import Any, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
+from typing import Any, List, Optional, Tuple, TypeVar
 
 from aiohttp import ClientSession
 
@@ -20,6 +21,8 @@ from air_sviva_api.models.region import Region
 from air_sviva_api.models.station_images import StationImagesResponse
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 def is_jwt_expired(token: str, buffer_seconds: int = 60) -> bool:
@@ -179,14 +182,31 @@ class SvivaAirClient:
         if self._request_verification_token:
             headers["x-requestverificationtoken"] = self._request_verification_token
         if self._auth_token:
-            headers["authorization"] = f"JwtToken {self._auth_token}"
+            headers["authorization"] = f"ApiToken {self._auth_token}"
         return headers
+
+    async def _api_get(self, fetch: Callable[..., Awaitable[T]], *args: Any) -> T:
+        """Call a ``data`` helper with auth, refreshing the token once on 401.
+
+        The guest ApiToken is rotated server side, so a request made with a
+        stale token answers ``401``.  Refresh the token and retry once instead
+        of failing the whole update.
+        """
+        headers = await self._ensure_auth_headers()
+        try:
+            return await fetch(self._session, headers, *args)
+        except SvivaAirError as err:
+            if err.code != 401:
+                raise
+            logger.info("Guest ApiToken rejected (401), refreshing and retrying")
+            await self.refresh_token()
+            return await fetch(self._session, await self._ensure_auth_headers(), *args)
 
     # --- Regions ---
 
     async def get_regions(self) -> list[Region]:
         """Get all monitoring regions with their stations and monitors."""
-        return await data.get_regions(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_regions)
 
     async def get_regions_latest_data(
         self,
@@ -194,9 +214,7 @@ class SvivaAirClient:
         hours_back: int = 4,
     ) -> list[RegionStationData]:
         """Get latest air quality data readings for specified regions."""
-        return await data.get_regions_latest_data(
-            self._session, await self._ensure_auth_headers(), region_ids, hours_back
-        )
+        return await self._api_get(data.get_regions_latest_data, region_ids, hours_back)
 
     # --- Stations ---
 
@@ -212,7 +230,7 @@ class SvivaAirClient:
         Returns:
             StationIndexResponse with per-station index data.
         """
-        return await data.get_stations_latest_index(self._session, await self._ensure_auth_headers(), hours_back)
+        return await self._api_get(data.get_stations_latest_index, hours_back)
 
     async def get_station_average(
         self,
@@ -245,9 +263,8 @@ class SvivaAirClient:
             from_date = today - timedelta(hours=hours_back)
         from_str = (from_date or today).strftime("%Y-%m-%dT00:00:00")
         to_str = (to_date or today).strftime("%Y-%m-%dT23:59:59")
-        return await data.get_station_average(
-            self._session,
-            await self._ensure_auth_headers(),
+        return await self._api_get(
+            data.get_station_average,
             station_id,
             channel_id,
             from_str,
@@ -306,13 +323,7 @@ class SvivaAirClient:
         today = date.today()
         from_str = (from_date or today).strftime("%Y-%m-%dT00:00:00")
         to_str = (to_date or today).strftime("%Y-%m-%dT23:59:59")
-        return await data.get_station_index_fast(
-            self._session,
-            await self._ensure_auth_headers(),
-            station_id,
-            from_str,
-            to_str,
-        )
+        return await self._api_get(data.get_station_index_fast, station_id, from_str, to_str)
 
     async def get_station_missing_days(
         self,
@@ -328,9 +339,7 @@ class SvivaAirClient:
         Returns:
             List of date strings with missing data.
         """
-        return await data.get_station_missing_days(
-            self._session, await self._ensure_auth_headers(), station_id, days_back
-        )
+        return await self._api_get(data.get_station_missing_days, station_id, days_back)
 
     async def get_station_images(
         self,
@@ -344,29 +353,29 @@ class SvivaAirClient:
         Returns:
             StationImagesResponse containing station images.
         """
-        return await data.get_station_images(self._session, await self._ensure_auth_headers(), station_id)
+        return await self._api_get(data.get_station_images, station_id)
 
     # --- Reference Data ---
 
     async def get_pollutants(self) -> list[Pollutant]:
         """Get list of all tracked pollutants."""
-        return await data.get_pollutants(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_pollutants)
 
     async def get_units(self) -> list[Unit]:
         """Get list of measurement units."""
-        return await data.get_units(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_units)
 
     async def get_data_statuses(self) -> list[DataStatus]:
         """Get list of data status codes."""
-        return await data.get_data_statuses(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_data_statuses)
 
     async def get_manual_stations(self) -> list[dict[str, Any]]:
         """Get list of manual monitoring stations."""
-        return await data.get_manual_stations(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_manual_stations)
 
     async def get_manual_pollutants(self) -> list[dict[str, Any]]:
         """Get list of manual measurement pollutants."""
-        return await data.get_manual_pollutants(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_manual_pollutants)
 
     async def get_index_pollutants(
         self,
@@ -377,36 +386,36 @@ class SvivaAirClient:
         Args:
             index_type: Index type. Default 3.
         """
-        return await data.get_index_pollutants(self._session, await self._ensure_auth_headers(), index_type)
+        return await self._api_get(data.get_index_pollutants, index_type)
 
     async def get_thresholds(self) -> list[dict[str, Any]]:
         """Get all pollutant threshold values."""
-        return await data.get_thresholds(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_thresholds)
 
     async def get_advisories(self) -> list[dict[str, Any]]:
         """Get air quality advisories."""
-        return await data.get_advisories(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_advisories)
 
     # --- Config & Metadata ---
 
     async def get_config_index(self) -> dict[str, Any]:
         """Get system configuration."""
-        return await data.get_config_index(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_config_index)
 
     async def get_index_configuration(
         self,
         index_type: int = 1,
     ) -> dict[str, Any]:
         """Get index calculation configuration."""
-        return await data.get_index_configuration(self._session, await self._ensure_auth_headers(), index_type)
+        return await self._api_get(data.get_index_configuration, index_type)
 
     async def get_station_terminology(self) -> list[dict[str, Any]]:
         """Get station terminology/classifications."""
-        return await data.get_station_terminology(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_station_terminology)
 
     async def get_lut_mng(self) -> list[LookUpTable]:
         """Get all lookup tables (LUT) management data."""
-        return await data.get_lut_mng(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_lut_mng)
 
     # --- Map Layers ---
 
@@ -416,42 +425,42 @@ class SvivaAirClient:
         access_level: int = 1,
     ) -> list[dict[str, Any]]:
         """Get map layer management data."""
-        return await data.get_layer_mng(self._session, await self._ensure_auth_headers(), platform, access_level)
+        return await self._api_get(data.get_layer_mng, platform, access_level)
 
     async def get_layer_queries(
         self,
         layer_id: int,
     ) -> list[dict[str, Any]]:
         """Get feature queries for a map layer."""
-        return await data.get_layer_queries(self._session, await self._ensure_auth_headers(), layer_id)
+        return await self._api_get(data.get_layer_queries, layer_id)
 
     async def get_layer_filtered_stations(
         self,
         layer_id: int,
     ) -> list[dict[str, Any]]:
         """Get filtered stations for a map layer."""
-        return await data.get_layer_filtered_stations(self._session, await self._ensure_auth_headers(), layer_id)
+        return await self._api_get(data.get_layer_filtered_stations, layer_id)
 
     # --- Other ---
 
     async def get_widget_config(self) -> dict[str, Any]:
         """Get widget configuration."""
-        return await data.get_widget_config(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_widget_config)
 
     async def get_guest_map_view(self) -> dict[str, Any]:
         """Get guest map view configuration."""
-        return await data.get_guest_map_view(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_guest_map_view)
 
     async def get_interpolation_mng(self) -> list[dict[str, Any]]:
         """Get interpolation management data."""
-        return await data.get_interpolation_mng(self._session, await self._ensure_auth_headers())
+        return await self._api_get(data.get_interpolation_mng)
 
     async def get_vineyard_location(
         self,
         location_id: int,
     ) -> dict[str, Any]:
         """Get vineyard/agricultural weather data for a location."""
-        return await data.get_vineyard_location(self._session, await self._ensure_auth_headers(), location_id)
+        return await self._api_get(data.get_vineyard_location, location_id)
 
     async def find_nearest_stations(
         self,

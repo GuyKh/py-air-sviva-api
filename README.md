@@ -14,7 +14,7 @@ This library provides a clean, type-safe interface to the Envista air quality AP
 
 - **Async-first** — built on `aiohttp` for non-blocking HTTP
 - **Fully typed** — all API responses deserialized into dataclass models via `mashumaro`
-- **No login required** — the API uses a public token generation endpoint
+- **No login required** — the library picks up the guest API token the public site uses and refreshes it automatically when a request is rejected
 - **Comprehensive endpoint coverage** — regions, stations, pollutants, air quality index, historical averages, and more
 
 ## Installation
