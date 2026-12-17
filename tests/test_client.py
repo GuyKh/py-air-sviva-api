@@ -1,12 +1,14 @@
 """Tests for SvivaAirClient using mocked HTTP responses."""
 
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import ClientSession
 
 from air_sviva_api.client import SvivaAirClient
-from air_sviva_api.const import GENERATE_TOKEN_URL, GET_API_TOKEN_URL
+from air_sviva_api.const import MAIN_URL
+from air_sviva_api.models.exceptions import SvivaAirError
 from air_sviva_api.models.pollutant import Pollutant
 from air_sviva_api.models.reading import RegionStationData, StationIndexData, StationIndexResponse
 from air_sviva_api.models.region import Region, Station
@@ -42,67 +44,88 @@ class TestClientInitialization:
         assert "Authorization" not in headers
 
 
-class TestClientGenerateToken:
-    @patch("air_sviva_api.commons.send_post_request")
-    @patch("air_sviva_api.commons.send_text_post_request")
-    async def test_generate_token_success(self, mock_send_text_post, mock_send_post, client):
-        mock_send_post.return_value = '"42"'  # API token with quotes
-        mock_send_text_post.return_value = "99"  # auth token
-        token = await client.generate_token()
-        assert token == "99"
-        assert client._auth_token == "99"
+GUEST_TOKEN = "57770a06-924c-47ae-9e9b-8b5a7b739815"
+GUEST_TOKEN_HTML = (
+    "<script>WebConfig.connectProperty = {"
+    '\'Authorization\': \'ApiToken 57770a06-924c-47ae-9e9b-8b5a7b739815\','
+    '"url": \'air-papi.sviva.gov.il\'};</script>'
+)
 
-    @patch("air_sviva_api.commons.send_post_request")
-    @patch("air_sviva_api.commons.send_text_post_request")
-    async def test_generate_token_auto_verif_token(self, mock_send_text_post, mock_send_post, mock_session):
-        mock_send_post.return_value = '"99"'  # API token with quotes
-        mock_send_text_post.return_value = "123"  # auth token
+
+class TestClientGenerateToken:
+    @patch("air_sviva_api.commons.send_text_get_request")
+    async def test_generate_token_success(self, mock_get_text, client):
+        mock_get_text.return_value = GUEST_TOKEN_HTML
+        token = await client.generate_token()
+        assert token == GUEST_TOKEN
+        assert client._auth_token == GUEST_TOKEN
+        kwargs = mock_get_text.call_args.kwargs
+        assert kwargs["session"] == client._session
+        assert kwargs["url"] == MAIN_URL
+
+    @patch("air_sviva_api.commons.send_text_get_request")
+    async def test_generate_token_missing_token(self, mock_get_text, client):
+        mock_get_text.return_value = "<html>no token here</html>"
+        with pytest.raises(SvivaAirError, match="guest ApiToken"):
+            await client.generate_token()
+
+    @patch("air_sviva_api.commons.send_text_get_request")
+    async def test_generate_token_auto_verif_token(self, mock_get_text, mock_session):
+        mock_get_text.return_value = GUEST_TOKEN_HTML
         client = SvivaAirClient(mock_session)
         token = await client.generate_token()
-        assert token == "123"
+        assert token == GUEST_TOKEN
         assert client._request_verification_token is not None
 
-    @patch("air_sviva_api.commons.send_post_request")
-    @patch("air_sviva_api.commons.send_text_post_request")
-    async def test_refresh_token_success(self, mock_send_text_post, mock_send_post, client):
-        # Set up an initial token
+    @patch("air_sviva_api.commons.send_text_get_request")
+    async def test_refresh_token_success(self, mock_get_text, client):
         client._auth_token = "current_token_123"
         client._request_verification_token = "test-verif-token"
+        mock_get_text.return_value = GUEST_TOKEN_HTML
 
-        # Mock the API responses
-        mock_send_post.return_value = '"api_token_456"'  # API token with quotes
-        mock_send_text_post.return_value = "refreshed_token_789"  # new auth token
-
-        # Call refresh_token
         token = await client.refresh_token()
 
-        # Verify the result
-        assert token == "refreshed_token_789"
-        assert client._auth_token == "refreshed_token_789"
+        assert token == GUEST_TOKEN
+        assert client._auth_token == GUEST_TOKEN
+        mock_get_text.assert_awaited_once()
 
-        # Verify that send_post was called for GetApiToken
-        mock_send_post.assert_called_once()
-        kwargs = mock_send_post.call_args.kwargs
-        assert kwargs["session"] == client._session  # session
-        assert kwargs["url"] == GET_API_TOKEN_URL  # URL
-        assert kwargs["headers"]["content-type"] == "application/json; charset=UTF-8"
-        assert kwargs["headers"]["accept"] == "application/json, text/javascript, */*; q=0.01"
-        assert kwargs["headers"]["origin"] == "https://air.sviva.gov.il"
-        assert kwargs["headers"]["referer"] == "https://air.sviva.gov.il/"
-        assert kwargs["json_data"] == {"userName": "Guest"}
 
-        # Verify that send_text_post was called for GenerateToken with cookie
-        mock_send_text_post.assert_called_once()
-        kwargs = mock_send_text_post.call_args.kwargs
-        assert kwargs["session"] == client._session  # session
-        assert kwargs["url"] == GENERATE_TOKEN_URL  # URL
-        assert kwargs["headers"]["accept"] == "application/json"
-        assert kwargs["headers"]["authorization"] == "ApiToken api_token_456"
-        assert kwargs["headers"]["origin"] == "https://air.sviva.gov.il"
-        assert kwargs["headers"]["referer"] == "https://air.sviva.gov.il/"
-        # Most importantly, check that the cookie header was set
-        assert kwargs["headers"]["cookie"] == "X-Access-Token=current_token_123"
-        assert kwargs["json_data"] == {}
+class TestClientAuthHeaders:
+    async def test_ensure_auth_headers_uses_api_token(self, client):
+        client._auth_token = "guest-token"
+        client._last_token_refresh = time.time()
+        headers = await client._ensure_auth_headers()
+        assert headers["authorization"] == "ApiToken guest-token"
+
+    async def test_ensure_auth_headers_without_token(self, client):
+        headers = await client._ensure_auth_headers()
+        assert "authorization" not in headers
+
+
+class TestClientAuthRetry:
+    @patch("air_sviva_api.commons.send_text_get_request")
+    @patch("air_sviva_api.commons.send_get_request")
+    async def test_get_regions_retries_after_401(self, mock_get, mock_get_text, client, sample_region):
+        client._auth_token = "stale-token"
+        client._last_token_refresh = time.time()
+        mock_get.side_effect = [SvivaAirError(401, "API returned status 401: "), sample_region]
+        mock_get_text.return_value = GUEST_TOKEN_HTML
+
+        regions = await client.get_regions()
+
+        assert len(regions) == 1
+        assert mock_get.await_count == 2
+        assert mock_get_text.await_count == 1
+        assert client._auth_token == GUEST_TOKEN
+
+    @patch("air_sviva_api.commons.send_get_request")
+    async def test_get_regions_does_not_retry_other_errors(self, mock_get, client):
+        mock_get.side_effect = SvivaAirError(500, "boom")
+
+        with pytest.raises(SvivaAirError):
+            await client.get_regions()
+
+        assert mock_get.await_count == 1
 
 
 class TestClientRegions:

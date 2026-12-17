@@ -5,6 +5,7 @@ and returns typed model objects or raw dicts for less structured endpoints.
 """
 
 import logging
+import re
 from typing import Any, Optional
 
 from aiohttp import ClientSession
@@ -15,9 +16,7 @@ from air_sviva_api.const import (
     DEFAULT_HOURS_BACK,
     DEFAULT_MISSING_DAYS_BACK,
     DEFAULT_REGION_HOURS_BACK,
-    GENERATE_TOKEN_URL,
     GET_ADVISORIES_URL,
-    GET_API_TOKEN_URL,
     GET_CONFIG_INDEX_URL,
     GET_DATA_STATUS_URL,
     GET_DATA_UNITS_URL,
@@ -45,9 +44,12 @@ from air_sviva_api.const import (
     GET_THRESHOLDS_URL,
     GET_VINEYARD_LOCATION_URL,
     GET_WIDGET_URL,
+    GUEST_API_TOKEN_PATTERN,
+    MAIN_URL,
     HEADERS,
     INVALID_VALUE,
 )
+from air_sviva_api.models.exceptions import SvivaAirError
 from air_sviva_api.models.average import AverageDataPoint, AverageResponse
 from air_sviva_api.models.lut import LookUpTable, parse_lut_management_response
 from air_sviva_api.models.pollutant import DataStatus, Pollutant, Unit
@@ -57,59 +59,54 @@ from air_sviva_api.models.station_images import StationImagesResponse
 
 logger = logging.getLogger(__name__)
 
+_GUEST_API_TOKEN_RE = re.compile(GUEST_API_TOKEN_PATTERN)
+
 
 async def generate_token(
     session: ClientSession,
     headers: dict[str, str],
     existing_jwt_token: Optional[str] = None,
 ) -> str:
-    """Generate an auth token from the public Sviva Air API.
+    """Get a guest API token for the Sviva public API.
 
-    This is a two-step process:
-    1. POST to /Account/GetApiToken with {"userName": "Guest"} to get an API token
-    2. POST to /v1/GenerateToken with the API token in the Authorization header
-       Optionally include an existing JWT token as a cookie for refresh scenarios.
+    ``POST /Account/GetApiToken`` used to hand out an API token, which was
+    then exchanged for a JWT through ``POST /v1/GenerateToken``.  That
+    endpoint now answers ``403`` with an empty body, and the JWT is rejected
+    as well.
+
+    The public web app instead authenticates with a guest ``ApiToken`` that
+    the server renders into the main page HTML::
+
+        "Authorization": 'ApiToken 57770a06-924c-47ae-9e9b-8b5a7b739815'
+
+    The token is sent as ``authorization: ApiToken <token>``.  It is rotated
+    server side (a stale one answers ``401``), so callers should refresh it
+    when a request is rejected.
+
+    Args:
+        session: An aiohttp ClientSession.
+        headers: Base request headers.
+        existing_jwt_token: Deprecated and ignored; kept for signature
+            backwards compatibility.
+
+    Returns:
+        The guest API token.
+
+    Raises:
+        SvivaAirError: If the token cannot be found in the main page.
     """
-    # Step 1: Get API token from the main domain
-    api_token_headers = headers.copy()
-    api_token_headers["content-type"] = "application/json; charset=UTF-8"
-    api_token_headers["accept"] = "application/json, text/javascript, */*; q=0.01"
-    # Ensure origin and referer are set to the main domain for this request
-    api_token_headers["origin"] = "https://air.sviva.gov.il"
-    api_token_headers["referer"] = "https://air.sviva.gov.il/"
+    page_headers = headers.copy()
+    page_headers["accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    page_headers["origin"] = MAIN_URL.rstrip("/")
+    page_headers["referer"] = MAIN_URL
 
-    api_token_resp = await commons.send_post_request(
-        session=session,
-        url=GET_API_TOKEN_URL,
-        headers=api_token_headers,
-        json_data={"userName": "Guest"},
-    )
+    html = await commons.send_text_get_request(session=session, url=MAIN_URL, headers=page_headers)
 
-    # Extract the API token from the response
-    # The response should be a JSON string (e.g., "token_value") or a stringified version
-    # Strip whitespace and remove surrounding quotes if present
-    api_token = api_token_resp.strip().replace('"', "")
+    match = _GUEST_API_TOKEN_RE.search(html)
+    if not match:
+        raise SvivaAirError(-1, "Could not find the guest ApiToken in the Sviva main page")
 
-    # Step 2: Generate the actual token using the API token
-    generate_token_headers = headers.copy()
-    generate_token_headers["accept"] = "application/json"
-    generate_token_headers["authorization"] = f"ApiToken {api_token}"
-    # For the GenerateToken endpoint, use the API domain
-    generate_token_headers["origin"] = "https://air.sviva.gov.il"
-    generate_token_headers["referer"] = "https://air.sviva.gov.il/"
-
-    # If we have an existing JWT token, include it as a cookie for refresh
-    if existing_jwt_token:
-        generate_token_headers["cookie"] = f"X-Access-Token={existing_jwt_token}"
-
-    token_resp = await commons.send_text_post_request(
-        session=session,
-        url=GENERATE_TOKEN_URL,
-        headers=generate_token_headers,
-        json_data={},
-    )
-
-    return token_resp.strip()
+    return match.group(1)
 
 
 async def get_server_time(session: ClientSession) -> str:

@@ -17,8 +17,14 @@ HEADERS = {
 }
 
 # Auth endpoints
+# Deprecated: /Account/GetApiToken now answers 403.  The guest API token is
+# rendered into the main page HTML instead (see GUEST_API_TOKEN_PATTERN).
 GET_API_TOKEN_URL = "https://air.sviva.gov.il/Account/GetApiToken"
 GENERATE_TOKEN_URL = "https://air-papi.sviva.gov.il/v1/GenerateToken"
+
+# The public site embeds the guest API token in the main page HTML:
+#   "Authorization": 'ApiToken 57770a06-924c-47ae-9e9b-8b5a7b739815'
+GUEST_API_TOKEN_PATTERN = r"ApiToken\s+([0-9a-fA-F]{8}-[0-9a-fA-F-]{27,})"
 
 # Envista API endpoints (relative to BASE_URL)
 GET_LUT_MNG_URL = "lut/mng"
